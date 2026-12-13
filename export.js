@@ -28,19 +28,14 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     function openSessionDB() {
         return new Promise((resolve, reject) => {
-            // Do not specify a version.
-            // This prevents accidentally triggering an unwanted upgrade.
             const request = indexedDB.open(DB_NAME);
-
             request.onsuccess = () => resolve(request.result);
             request.onerror = () => reject(request.error);
         });
     }
 
     function normalizeFrame(frame) {
-        if (typeof frame === "string") {
-            return frame;
-        }
+        if (typeof frame === "string") return frame;
 
         if (frame instanceof Blob) {
             return URL.createObjectURL(frame);
@@ -69,10 +64,7 @@ document.addEventListener("DOMContentLoaded", async () => {
                 return;
             }
 
-            const transaction = db.transaction(
-                STORE_NAME,
-                "readonly"
-            );
+            const transaction = db.transaction(STORE_NAME, "readonly");
 
             const request = transaction.objectStore(STORE_NAME).get(
                 Number(selectedSessionId)
@@ -106,7 +98,6 @@ document.addEventListener("DOMContentLoaded", async () => {
     function getSavedEdits() {
         try {
             const saved = localStorage.getItem(EDIT_STORAGE_KEY);
-
             if (!saved) return {};
 
             const edits = JSON.parse(saved);
@@ -251,7 +242,6 @@ document.addEventListener("DOMContentLoaded", async () => {
         }
 
         const originalImage = await loadImage(source);
-
         const canvas = document.createElement("canvas");
 
         canvas.width = originalImage.naturalWidth;
@@ -286,15 +276,11 @@ document.addEventListener("DOMContentLoaded", async () => {
     async function getEditedPhotos() {
         const record = await getSelectedSession();
 
-        // Use only the selected session's edits.
         const allEdits = getSavedEdits();
-
-        const sessionEdits =
-            allEdits[String(record.id)] || {};
+        const sessionEdits = allEdits[String(record.id)] || {};
 
         const editedPhotos = [];
 
-        // Keep original frame indexes so edits match the correct frame.
         for (let index = 0; index < record.frames.length; index++) {
             const frame = record.frames[index];
 
@@ -372,12 +358,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     // =====================================
     // PRINT / SAVE AS PDF
     // A4 LANDSCAPE FLIPBOOK
-    // =====================================
-
-    
-    // =====================================
-    // PRINT / SAVE AS PDF
-    // A4 LANDSCAPE FLIPBOOK
+    // UNCHANGED
     // =====================================
 
     if (printButton) {
@@ -507,7 +488,6 @@ document.addEventListener("DOMContentLoaded", async () => {
 
             printWindow.document.close();
 
-            // Wait until the new window has finished loading its images.
             const printImages = Array.from(
                 printWindow.document.images
             );
@@ -530,14 +510,12 @@ document.addEventListener("DOMContentLoaded", async () => {
         });
     }
 
-
     // =====================================
     // DOWNLOAD FILE
     // =====================================
 
     function downloadFile(blob, filename) {
         const url = URL.createObjectURL(blob);
-
         const link = document.createElement("a");
 
         link.href = url;
@@ -553,6 +531,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     // =====================================
     // CREATE WEBM SLIDESHOW
     // NO FFMPEG CONVERSION
+    // UNCHANGED
     // =====================================
 
     async function createVideoBlob() {
@@ -808,6 +787,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     // =====================================
     // CREATE GIF
+    // UPDATED FLIPBOOK ANIMATION
     // =====================================
 
     async function createGifBlob() {
@@ -821,11 +801,30 @@ document.addEventListener("DOMContentLoaded", async () => {
         const paletteFile = "wattdaflip-palette.png";
         const outputFile = "wattdaflip-memories.gif";
 
+        // Four frames per second.
+        // Each photo stays visible for approximately 250 milliseconds.
+        const frameRate = "4";
+
+        const pageWidth = "640";
+        const pageHeight = "800";
+
+        const pageFilter =
+            `scale=${pageWidth}:${pageHeight}:force_original_aspect_ratio=decrease:flags=lanczos,` +
+            `pad=${pageWidth}:${pageHeight}:(ow-iw)/2:(oh-ih)/2:color=0xFFFAF5`;
+
         try {
-            // WRITE EACH EDITED PHOTO AS A PNG FILE.
+            // SAVE EVERY EDITED PHOTO IN ITS ORIGINAL ORDER.
             for (let index = 0; index < photos.length; index++) {
                 const image = await fetch(photos[index]);
+
+                if (!image.ok) {
+                    throw new Error(
+                        `Unable to read flipbook photo ${index + 1}.`
+                    );
+                }
+
                 const imageBlob = await image.blob();
+
                 const imageData = new Uint8Array(
                     await imageBlob.arrayBuffer()
                 );
@@ -838,25 +837,32 @@ document.addEventListener("DOMContentLoaded", async () => {
                 inputFiles.push(filename);
             }
 
-            // GENERATE A COLOR PALETTE.
+            // GENERATE GIF COLOR PALETTE.
             await converter.exec([
-                "-framerate", "2",
+                "-y",
+                "-framerate", frameRate,
                 "-i", "wattdaflip-frame-%04d.png",
-                "-vf", "palettegen",
+                "-vf", `${pageFilter},palettegen`,
                 paletteFile
             ]);
 
-            // CREATE THE ANIMATED GIF.
+            // CREATE THE LOOPING FLIPBOOK GIF.
             await converter.exec([
-                "-framerate", "2",
+                "-y",
+                "-framerate", frameRate,
                 "-i", "wattdaflip-frame-%04d.png",
                 "-i", paletteFile,
-                "-lavfi", "paletteuse",
+                "-lavfi",
+                `[0:v]${pageFilter}[page];[page][1:v]paletteuse=dither=bayer`,
                 "-loop", "0",
                 outputFile
             ]);
 
             const gifData = await converter.readFile(outputFile);
+
+            if (!gifData || gifData.length === 0) {
+                throw new Error("FFmpeg created an empty GIF file.");
+            }
 
             return new Blob(
                 [gifData],
@@ -864,20 +870,27 @@ document.addEventListener("DOMContentLoaded", async () => {
             );
 
         } finally {
-            // CLEAN UP TEMPORARY FILES.
+            // DELETE TEMPORARY PHOTO FILES.
             for (const filename of inputFiles) {
                 try {
                     await converter.deleteFile(filename);
                 } catch (error) {
-                    console.warn("Unable to remove temporary frame:", error);
+                    console.warn(
+                        "Unable to remove temporary frame:",
+                        error
+                    );
                 }
             }
 
+            // DELETE TEMPORARY GIF FILES.
             for (const filename of [paletteFile, outputFile]) {
                 try {
                     await converter.deleteFile(filename);
                 } catch (error) {
-                    console.warn("Unable to remove temporary GIF file:", error);
+                    console.warn(
+                        "Unable to remove temporary GIF file:",
+                        error
+                    );
                 }
             }
         }
